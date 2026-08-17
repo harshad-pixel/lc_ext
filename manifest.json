@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "LeetCode Average Time",
+  "version": "1.0",
+  "description": "Shows average time taken to solve each LeetCode question.",
+  "content_scripts": [
+    {
+      "matches": ["https://leetcode.com/problems/*"],
+      "js": ["content.js"]
+    }
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "permissions": ["storage"],
+  "host_permissions": ["https://xgbipdgrptkxsbuctuhh.supabase.co/*"]
+}
