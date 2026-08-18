@@ -19,47 +19,78 @@ if (slug) {
 
 let alreadyDetected = false;
 
-const observer = new MutationObserver(() => {
-  if (alreadyDetected) return;
+function watchForAcceptedResult() {
+  alreadyDetected = false;
+  let sawIntermediateState = false;
 
-  const resultEl = document.querySelector('[data-e2e-locator="submission-result"]');
-  if (resultEl && resultEl.innerText.trim() === "Accepted") {
-    alreadyDetected = true;
+  const observer = new MutationObserver(() => {
+    if (alreadyDetected) return;
 
-    const storageKey = "start_" + slug;
-    chrome.storage.local.get([storageKey], (result) => {
-      const startTime = result[storageKey];
-      if (startTime) {
-        const elapsedSeconds = Math.round((Date.now() - startTime) / 1000);
-        console.log("Solved", slug, "in", elapsedSeconds, "seconds");
+    const resultEl = document.querySelector('[data-e2e-locator="submission-result"]');
+    const currentText = resultEl ? resultEl.innerText.trim() : "";
 
-        fetch(`${SUPABASE_URL}/rest/v1/submissions`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "apikey": SUPABASE_KEY,
-            "Authorization": `Bearer ${SUPABASE_KEY}`
-          },
-          body: JSON.stringify({ slug: slug, time_seconds: elapsedSeconds })
-        })
-          .then((res) => {
-            if (res.ok) {
-              console.log("Sent to Supabase successfully");
-            } else {
-              console.log("Supabase error, status:", res.status);
-            }
-          })
-          .catch((err) => console.log("Network error:", err));
-
-        chrome.storage.local.remove(storageKey);
-      } else {
-        console.log("No start time found for", slug);
+    if (!sawIntermediateState) {
+      if (currentText !== "Accepted") {
+        sawIntermediateState = true;
+        console.log("Judging in progress...");
       }
-    });
+      return;
+    }
+
+    if (currentText === "Accepted") {
+      alreadyDetected = true;
+      observer.disconnect();
+
+      const storageKey = "start_" + slug;
+      chrome.storage.local.get([storageKey], (result) => {
+        const startTime = result[storageKey];
+        if (startTime) {
+          const elapsedSeconds = Math.round((Date.now() - startTime) / 1000);
+          console.log("Solved", slug, "in", elapsedSeconds, "seconds");
+
+          const historyKey = "history_" + slug;
+          chrome.storage.local.get([historyKey], (result) => {
+            const history = result[historyKey] || [];
+            history.push(elapsedSeconds);
+            chrome.storage.local.set({ [historyKey]: history });
+          });
+
+          fetch(`${SUPABASE_URL}/rest/v1/submissions`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "apikey": SUPABASE_KEY,
+              "Authorization": `Bearer ${SUPABASE_KEY}`
+            },
+            body: JSON.stringify({ slug: slug, time_seconds: elapsedSeconds })
+          })
+            .then((res) => {
+              if (res.ok) {
+                console.log("Sent to Supabase successfully");
+              } else {
+                console.log("Supabase error, status:", res.status);
+              }
+            })
+            .catch((err) => console.log("Network error:", err));
+
+          chrome.storage.local.set({ [storageKey]: Date.now() });
+        } else {
+          console.log("No start time found for", slug);
+        }
+      });
+    }
+  });
+
+  observer.observe(document.body, { childList: true, subtree: true });
+}
+
+document.addEventListener("click", (event) => {
+  const submitBtn = event.target.closest('[data-e2e-locator="console-submit-button"]');
+  if (submitBtn) {
+    console.log("Submit button clicked — watching for result...");
+    watchForAcceptedResult();
   }
 });
-
-observer.observe(document.body, { childList: true, subtree: true });
 
 async function showAverageTime() {
   try {
@@ -74,33 +105,57 @@ async function showAverageTime() {
     );
     const rows = await res.json();
 
-    if (rows.length === 0) {
-      console.log("No submissions yet for", slug);
-      return;
+    let globalText = "No global data yet";
+    if (rows.length > 0) {
+      const total = rows.reduce((sum, row) => sum + row.time_seconds, 0);
+      const avgSeconds = Math.round(total / rows.length);
+      const avgMinutes = Math.floor(avgSeconds / 60);
+      const remainingSeconds = avgSeconds % 60;
+      globalText = `🌍 Global avg: ${avgMinutes}m ${remainingSeconds}s (${rows.length} solves)`;
     }
 
-    const total = rows.reduce((sum, row) => sum + row.time_seconds, 0);
-    const avgSeconds = Math.round(total / rows.length);
-    const avgMinutes = Math.floor(avgSeconds / 60);
-    const remainingSeconds = avgSeconds % 60;
+    const historyKey = "history_" + slug;
+    chrome.storage.local.get([historyKey], (result) => {
+      const history = result[historyKey] || [];
 
-    console.log("Average time for", slug, ":", avgSeconds, "seconds, from", rows.length, "submissions");
+      let myLastText = "You haven't solved this yet";
+      let myAvgText = "";
 
-    const badge = document.createElement("div");
-    badge.innerText = `⏱ Avg time: ${avgMinutes}m ${remainingSeconds}s (${rows.length} solves)`;
-    badge.style.position = "fixed";
-    badge.style.top = "80px";
-    badge.style.right = "20px";
-    badge.style.background = "#2cbb5d";
-    badge.style.color = "white";
-    badge.style.padding = "8px 14px";
-    badge.style.borderRadius = "8px";
-    badge.style.fontSize = "14px";
-    badge.style.fontWeight = "bold";
-    badge.style.zIndex = "9999";
-    badge.style.boxShadow = "0 2px 6px rgba(0,0,0,0.3)";
+      if (history.length > 0) {
+        const lastTime = history[history.length - 1];
+        const lastMin = Math.floor(lastTime / 60);
+        const lastSec = lastTime % 60;
+        myLastText = `🧍 Your last: ${lastMin}m ${lastSec}s`;
 
-    document.body.appendChild(badge);
+        const myTotal = history.reduce((sum, t) => sum + t, 0);
+        const myAvg = Math.round(myTotal / history.length);
+        const myAvgMin = Math.floor(myAvg / 60);
+        const myAvgSec = myAvg % 60;
+        myAvgText = `📊 Your avg: ${myAvgMin}m ${myAvgSec}s (${history.length}x)`;
+      }
+
+      const badge = document.createElement("div");
+      badge.style.position = "fixed";
+      badge.style.top = "80px";
+      badge.style.right = "20px";
+      badge.style.background = "#1a1a1a";
+      badge.style.color = "white";
+      badge.style.padding = "12px 16px";
+      badge.style.borderRadius = "10px";
+      badge.style.fontSize = "13px";
+      badge.style.fontWeight = "bold";
+      badge.style.zIndex = "9999";
+      badge.style.boxShadow = "0 2px 10px rgba(0,0,0,0.4)";
+      badge.style.lineHeight = "1.6";
+
+      badge.innerHTML = `
+        <div>${globalText}</div>
+        <div>${myLastText}</div>
+        ${myAvgText ? `<div>${myAvgText}</div>` : ""}
+      `;
+
+      document.body.appendChild(badge);
+    });
   } catch (err) {
     console.log("Error fetching average:", err);
   }
